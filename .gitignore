@@ -1,0 +1,20 @@
+# Model files are large (2+ GB) and stay local; see README for where to get them.
+models/
+
+# Node
+node_modules/
+frontend/dist/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+*.log
+.env

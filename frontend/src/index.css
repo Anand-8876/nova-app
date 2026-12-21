@@ -1,0 +1,47 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Orbitron:wght@500;600;700;800&display=swap');
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: 'Inter', sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+  --font-hud: 'Orbitron', sans-serif;
+  --color-ink: #05080f;
+  --color-cyan: #3de7ff;
+  --color-muted: #91a7ba;
+  --color-edge: #1c3748;
+  --color-coral: #ff5a5f;
+  --animate-orbit: orbit 38s linear infinite;
+  --animate-fast-orbit: orbit 4s linear infinite;
+  --animate-breathe: breathe 5s ease-in-out infinite;
+  --animate-cursor: cursor 1.1s steps(2, jump-none) infinite;
+}
+
+@keyframes orbit { to { transform: rotate(360deg); } }
+@keyframes breathe { 50% { opacity: .65; } }
+@keyframes cursor { 50% { opacity: 0; } }
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body { background: #05080f; color: #e5f2fa; }
+  button:not(:disabled) { cursor: pointer; }
+
+  :where(a, button, input, select, textarea, summary, [role='button'], [role='tab']):focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      scroll-behavior: auto !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
