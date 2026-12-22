@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
+import Core3D from './Core3D'
 
 // UI designed in Figma, wired to the local Nova backend:
 //   /api/health      model status            /api/chat        streamed replies (llama.cpp)
@@ -170,7 +171,7 @@ function MicButton({ state, disabled, onClick, onHold }: {state: VoiceState; dis
   }} className={`relative grid size-[72px] touch-none place-items-center rounded-full border transition-colors before:pointer-events-none before:absolute before:inset-[-7px] before:rounded-full before:border before:border-current/25 disabled:cursor-not-allowed disabled:border-edge disabled:bg-[#101824] disabled:text-muted disabled:shadow-none ${recording ? 'border-coral/80 bg-[#371b29] text-coral shadow-[0_0_26px_#ff5a5f40]' : 'border-cyan/75 bg-[#103041] text-cyan shadow-[inset_0_0_18px_#3de7ff20,0_0_30px_#3de7ff26] enabled:hover:bg-[#19526a]'}`}><Icon size={28} name={recording ? 'stop' : 'mic'}/></button>
 }
 
-function VoicePanel({ state, empty, mic, disabled, stop, suggestions, spokenText, latency }: {state: VoiceState; empty: boolean; mic: { onClick: () => void; onHold: (value: boolean) => void }; disabled: boolean; stop: () => void; suggestions: ReactNode; spokenText?: string; latency: string}) {
+function VoicePanel({ state, empty, mic, disabled, stop, suggestions, spokenText, latency, getLevel }: {state: VoiceState; empty: boolean; mic: { onClick: () => void; onHold: (value: boolean) => void }; disabled: boolean; stop: () => void; suggestions: ReactNode; spokenText?: string; latency: string; getLevel: () => number}) {
   const config = states.find(item => item.name === state)!
   return <section aria-labelledby="voice-title" className={`${panel} flex min-h-0 flex-col overflow-hidden ${empty ? '' : 'max-md:pb-0'}`}>
     <Brackets/>
@@ -183,7 +184,7 @@ function VoicePanel({ state, empty, mic, disabled, stop, suggestions, spokenText
           <div className="contents sm:col-start-1 sm:flex sm:flex-col sm:gap-21"><Readout label="Latency" value={latency}/><Readout label="Voice" value="lessac"/></div>
           <div className="contents sm:col-start-3 sm:flex sm:flex-col sm:gap-21"><Readout label="Model" value="nova-1.7b q8" right/><Readout label="STT" value="whisper-base" right/></div>
         </div>}
-        <Orb state={state}/>
+        <Core3D state={state} getLevel={getLevel} label={`Nova core: ${state.toLowerCase()}. ${config.motion}.`} className="relative z-[1] aspect-square w-[min(72vw,280px)] sm:w-[min(100%,400px,40vh)]" fallback={<Orb state={state}/>}/>
       </div>
       <div className="relative flex min-h-19 flex-col items-center justify-center gap-1 text-center sm:-mt-2">
         <div aria-live="polite" className={`${small} flex items-center gap-2 rounded-full border border-current/25 bg-ink/55 px-2.5 py-1`} style={{color: config.color}}><span className="size-1.5 rounded-full bg-current shadow-[0_0_8px_currentColor]"/> {state}</div>
@@ -308,9 +309,16 @@ function Transcript({ items, draft, setDraft, submit, stop, mic, micDisabled, di
 
 const suggestions = ['What can you do?', 'Write a Python function', 'Explain SQL joins']
 
+// Development only: /?preview=Speaking holds the core in that state with a simulated sound level,
+// to check the 3D core's look without a microphone.
+const PREVIEW = import.meta.env.DEV
+  ? (states.find(s => s.name === new URLSearchParams(location.search).get('preview'))?.name ?? null)
+  : null
+
 export default function App() {
   const [mode, setMode] = useState<'Chat' | 'Voice'>('Voice')
-  const [state, setState] = useState<VoiceState>('Idle')
+  const [liveState, setState] = useState<VoiceState>('Idle')
+  const state = PREVIEW ?? liveState
   const [status, setStatus] = useState<Status>('connecting')
   const [now, setNow] = useState(() => new Date())
   const [items, setItems] = useState<Message[]>(loadHistory)
@@ -335,6 +343,39 @@ export default function App() {
   const starting = useRef(false)
   const stopRequested = useRef(false)
   const discard = useRef(false)
+
+  // Loudness for the 3D core: an analyser on the mic (listening) or on Nova's voice (speaking).
+  const audioCtxRef = useRef<AudioContext | null>(null)
+  const analyserRef = useRef<AnalyserNode | null>(null)
+  const levelBuf = useRef<Uint8Array<ArrayBuffer> | null>(null)
+  function audioCtx() {
+    if (!audioCtxRef.current) {
+      try { audioCtxRef.current = new AudioContext() } catch { return null }
+    }
+    return audioCtxRef.current
+  }
+  // Call from a click/submit so the browser lets the context start.
+  function wakeAudio() { audioCtx()?.resume().catch(() => {}) }
+  function attachAnalyser(node: AudioNode, toSpeakers: boolean) {
+    const ctx = audioCtxRef.current
+    if (!ctx) return
+    const analyser = ctx.createAnalyser()
+    analyser.fftSize = 512
+    node.connect(analyser)
+    if (toSpeakers) analyser.connect(ctx.destination)
+    analyserRef.current = analyser
+    levelBuf.current = new Uint8Array(new ArrayBuffer(analyser.fftSize))
+  }
+  const getLevel = useCallback(() => {
+    if (PREVIEW) return 0.35 + 0.3 * Math.sin(performance.now() / 140) * Math.sin(performance.now() / 410)
+    const analyser = analyserRef.current
+    const buf = levelBuf.current
+    if (!analyser || !buf) return 0
+    analyser.getByteTimeDomainData(buf)
+    let sum = 0
+    for (let i = 0; i < buf.length; i++) { const v = (buf[i] - 128) / 128; sum += v * v }
+    return Math.min(1, Math.sqrt(sum / buf.length) * 4)
+  }, [])
 
   const disabled = status !== 'ready'
   const empty = !items.length && mode === 'Voice'
@@ -385,6 +426,7 @@ export default function App() {
     audioGeneration.current++
     audioRef.current?.pause()
     audioRef.current = null
+    analyserRef.current = null
     setPlaying(null)
   }
   function cancelRecording() {
@@ -404,6 +446,7 @@ export default function App() {
   async function speak(item: Message) {
     if (playing === item.id) { stopAudio(); setState('Idle'); return }
     stopAudio()
+    wakeAudio()
     const token = audioGeneration.current
     setPlaying(item.id)
     setSpokenText(item.text)
@@ -422,6 +465,12 @@ export default function App() {
       if (audioGeneration.current !== token) { URL.revokeObjectURL(url); return }
       const audio = new Audio(url)
       audioRef.current = audio
+      // Route through an analyser so the core pulses with the voice. Only when the audio context
+      // is running: a suspended context would play silence.
+      const ctx = audioCtxRef.current
+      if (ctx && ctx.state === 'running') {
+        try { attachAnalyser(ctx.createMediaElementSource(audio), true) } catch { /* play without the analyser */ }
+      }
       audio.onended = () => { URL.revokeObjectURL(url); fail() }
       audio.onerror = () => { URL.revokeObjectURL(url); fail('Could not play Nova’s voice.') }
       await audio.play()
@@ -435,6 +484,7 @@ export default function App() {
   async function respond(text: string, via: Message['via']) {
     const clean = text.trim()
     if (statusRef.current !== 'ready' || !clean || abortRef.current) return
+    wakeAudio()
     stopAudio()
     const sent: Message = { id: nextId.current++, role: 'user', via, text: clean, time: messageTime() }
     const replyId = nextId.current++
@@ -492,6 +542,7 @@ export default function App() {
   async function startListening() {
     if (statusRef.current !== 'ready' || starting.current || recorderRef.current) return
     stop()
+    wakeAudio()
     starting.current = true
     stopRequested.current = false
     discard.current = false
@@ -509,9 +560,17 @@ export default function App() {
     const chunks: Blob[] = []
     const recorder = new MediaRecorder(stream)
     recorderRef.current = recorder
+    // Mic loudness drives the core while listening (not routed to the speakers).
+    let micSource: MediaStreamAudioSourceNode | null = null
+    const ctx = audioCtxRef.current
+    if (ctx) {
+      try { micSource = ctx.createMediaStreamSource(stream); attachAnalyser(micSource, false) } catch { micSource = null }
+    }
     recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data) }
     recorder.onstop = async () => {
       stream.getTracks().forEach(track => track.stop())
+      micSource?.disconnect()
+      analyserRef.current = null
       recorderRef.current = null
       if (discard.current) { discard.current = false; return }
       const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' })
@@ -560,7 +619,7 @@ export default function App() {
     <main className="mx-auto flex w-full max-w-[1680px] grow flex-col px-3 sm:px-6 xl:px-8">
       <div className={`${small} flex min-h-12 items-center justify-between gap-2 text-muted`}><div className="flex items-center gap-2"><span className="text-cyan">//</span><span>PERSONAL AI CONSOLE</span></div><span className="text-right">SESSION <span className="text-cyan">/ {String(session).padStart(2, '0')}</span></span></div>
       <div className={`grid grow gap-4 ${mode === 'Voice' && !empty ? 'lg:grid-cols-[minmax(0,1.13fr)_minmax(0,1fr)]' : ''} lg:min-h-[720px] lg:h-[calc(100dvh-158px)]`}>
-        {mode === 'Voice' && <VoicePanel state={state} empty={empty} mic={mic} disabled={micDisabled} stop={stop} spokenText={spokenText} latency={latency} suggestions={<div className="flex flex-wrap justify-center gap-2">{suggestions.map(text => <button type="button" key={text} disabled={disabled || busy} className={`${ghost} disabled:cursor-not-allowed`} onClick={() => respond(text, 'Chat')}>{text}</button>)}</div>}/>}
+        {mode === 'Voice' && <VoicePanel state={state} empty={empty} mic={mic} disabled={micDisabled} stop={stop} spokenText={spokenText} latency={latency} getLevel={getLevel} suggestions={<div className="flex flex-wrap justify-center gap-2">{suggestions.map(text => <button type="button" key={text} disabled={disabled || busy} className={`${ghost} disabled:cursor-not-allowed`} onClick={() => respond(text, 'Chat')}>{text}</button>)}</div>}/>}
         {!empty && <Transcript items={items} draft={draft} setDraft={setDraft} submit={event => { event.preventDefault(); if (!abortRef.current && !busy) respond(draft, mode) }} stop={stop} mic={mic.onClick} micDisabled={micDisabled} disabled={disabled} mode={mode} state={state} playing={playing} listen={speak}/>}
       </div>
       <footer className={`${small} flex min-h-9 flex-wrap items-center justify-between gap-x-4 gap-y-1 pb-1 text-muted max-md:pb-36 max-md:pt-3`}><span className="flex items-center gap-2"><span className={`size-1.5 rounded-full ${status === 'ready' ? 'bg-[#3fb950] shadow-[0_0_7px_#3fb950]' : status === 'connecting' ? 'bg-[#ffce7b]' : 'bg-coral'}`}/> SYS // {status === 'ready' ? 'ONLINE' : status.toUpperCase()} <span className="text-edge">|</span> LOCAL MODELS</span><span>MODE: <span className="text-cyan">{mode}</span> <span className="mx-2 text-edge">|</span> NOVA CONSOLE v1.0</span></footer>
